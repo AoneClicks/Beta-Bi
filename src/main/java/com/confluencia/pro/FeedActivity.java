@@ -2,6 +2,7 @@ package com.confluencia.pro;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -30,6 +31,8 @@ import android.widget.TextView;
 
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
+
+import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -82,13 +85,13 @@ public class FeedActivity extends Activity {
     private final List<String> results = new ArrayList<>();
 
     private TextView tvAsset, tvSignal, tvSub, tvCount, tvDetail;
-    private Button btAuto, bt5s, btMore, btHide;
+    private Button btAuto, bt5s, btFix, btMore, btHide;
     private LinearLayout panel;
     private boolean auto = true, detail = false;
     private volatile double offset = 0;          // hora del celular − hora del servidor (s)
     private volatile long signalAtLocal = 0;     // momento en que salió la última señal 1M (ms del celular)
     private volatile String signalTxt = "";
-    private int lastIdx = -1; private String lastRes = "";
+    private volatile long lastId = -1; private volatile String lastRes = "";
     private ToneGenerator tone;
 
     // ---------------------------------------------------------------- ajustes
@@ -174,6 +177,7 @@ public class FeedActivity extends Activity {
     protected void onDestroy() {
         h.removeCallbacksAndMessages(null);
         try { if (web != null) { prefs.edit().putString("feed_url", web.getUrl() == null ? START_URL : web.getUrl()).apply(); web.destroy(); } } catch (Exception ignored) {}
+        if (wh != null) wh.post(this::flushOpen);       // v4.2: las operaciones abiertas quedan en el historial
         if (worker != null) worker.quitSafely();
         if (tone != null) tone.release();
         super.onDestroy();
@@ -208,12 +212,23 @@ public class FeedActivity extends Activity {
             if (t.hist) continue;
             for (int i = open.size() - 1; i >= 0; i--) {
                 PaperTrade pt = open.get(i);
-                if (!pt.asset.equals(t.asset)) continue;
+                if (!pt.asset.equals(t.asset)) {
+                    // v4.2: cambiaste de par y ya no llegan precios de esta operación. Pasado su vencimiento
+                    // (+10 s de margen) se guarda como "sin datos" en vez de quedarse abierta para siempre.
+                    if (t.t > pt.entryDue + pt.duration + 10) {
+                        pt.result = "inv";
+                        Signal s = openSig.get(i);
+                        String md = openMode.get(i);
+                        open.remove(i); openSig.remove(i); openMode.remove(i);
+                        finish(s, md, pt, "cambio de par");
+                    }
+                    continue;
+                }
                 if (pt.onTick(t.t, t.p)) {
                     Signal s = openSig.get(i);
                     String md = openMode.get(i);
                     open.remove(i); openSig.remove(i); openMode.remove(i);
-                    finish(s, md, pt);
+                    finish(s, md, pt, null);
                 }
             }
         }
@@ -282,13 +297,44 @@ public class FeedActivity extends Activity {
         return s;
     }
 
-    private void finish(Signal s, String md, PaperTrade pt) {
-        int idx = Journal.add(prefs, s, md, pt.result, "feed");
+    /** v4.2: datos extra de cada operación para estudiar patrones (par, precios, hora, umbral, firma del modelo PC). */
+    private static JSONObject extra(Signal s, PaperTrade pt, String note) {
+        JSONObject x = new JSONObject();
+        try {
+            x.put("asset", pt.asset);
+            if (pt.entryT > 0) { x.put("entryT", pt.entryT); x.put("entryP", pt.entryP); }
+            if (pt.lastT > 0) { x.put("exitT", pt.lastT); x.put("exitP", pt.lastP); }
+            x.put("thr", s.thrUsed);
+            if (s.pc != null && s.pc.ready) {
+                x.put("pcsig", s.pc.signature(s.dir));
+                x.put("pcconf", s.pc.conf);
+            }
+            if (!s.note.isEmpty()) x.put("lnote", s.note);
+            if (note != null) x.put("note", note);
+        } catch (Exception ignored) {}
+        return x;
+    }
+
+    /** Al cerrar la pantalla: las operaciones que seguían abiertas se guardan como "sin datos". */
+    private void flushOpen() {
+        for (int i = 0; i < open.size(); i++) {
+            PaperTrade pt = open.get(i);
+            Journal.add(prefs, openSig.get(i), openMode.get(i), "inv", "feed", extra(openSig.get(i), pt, "app cerrada"));
+        }
+        open.clear(); openSig.clear(); openMode.clear();
+    }
+
+    private void finish(Signal s, String md, PaperTrade pt, String note) {
+        long id = Journal.add(prefs, s, md, pt.result, "feed", extra(s, pt, note));
         if (s.shadow) {
             ui(null, null, 0, null, "aprendido en silencio: la señal bloqueada habría sido " + pt.result);
             return;
         }
-        lastIdx = idx; lastRes = pt.result;
+        if (note != null) {
+            ui(null, null, 0, null, "la operación anterior quedó sin datos (" + note + ")");
+            return;
+        }
+        lastId = id; lastRes = pt.result;
         String sub = String.format(Locale.US, "%s · entrada %.5f → salida %.5f", md, pt.entryP, pt.lastP);
         h.post(() -> { showFinal(pt.result, sub); refreshCount(); });
         vib(80);
@@ -305,7 +351,7 @@ public class FeedActivity extends Activity {
         r1.setGravity(Gravity.CENTER_VERTICAL);
         tvAsset = tv("FEED EXACTO · esperando datos…", 11, Ui.C_TEXT, true);
         r1.addView(tvAsset, new LinearLayout.LayoutParams(0, -2, 1));
-        btAuto = chip("1M auto ✓"); bt5s = chip("5S"); btMore = chip("▾"); btHide = chip("—");
+        btAuto = chip("1M auto ✓"); bt5s = chip("5S"); btFix = chip("✎"); btMore = chip("▾"); btHide = chip("—");
         btAuto.setBackground(round(Ui.C_ACC, 8));
         btAuto.setOnClickListener(v -> {
             auto = !auto;
@@ -313,6 +359,7 @@ public class FeedActivity extends Activity {
             btAuto.setBackground(round(auto ? Ui.C_ACC : Ui.C_CARD, 8));
         });
         bt5s.setOnClickListener(v -> wh.post(this::run5s));
+        btFix.setOnClickListener(v -> correctLast());
         btMore.setOnClickListener(v -> { detail = !detail; tvDetail.setVisibility(detail ? View.VISIBLE : View.GONE); });
         btHide.setOnClickListener(v -> {
             boolean vis = tvSignal.getVisibility() == View.VISIBLE;
@@ -321,11 +368,10 @@ public class FeedActivity extends Activity {
             if (vis) tvDetail.setVisibility(View.GONE);
             btHide.setText(vis ? "+" : "—");
         });
-        r1.addView(btAuto); r1.addView(bt5s); r1.addView(btMore); r1.addView(btHide);
+        r1.addView(btAuto); r1.addView(bt5s); r1.addView(btFix); r1.addView(btMore); r1.addView(btHide);
         panel.addView(r1);
         tvSignal = tv("Entra a tu cuenta y abre un gráfico OTC", 18, Ui.C_TEXT, true);
-        tvSignal.setGravity(Gravity.CENTER);
-        tvSignal.setOnClickListener(v -> correctLast());
+        tvSignal.setGravity(Gravity.CENTER);   // v4.2: ya no corrige al tocarla (un toque sin querer dañaba el aprendizaje); usa ✎
         panel.addView(tvSignal);
         tvSub = tv("Las señales 1M salen solas al cerrar cada vela", 11, Ui.C_DIM, false);
         tvSub.setGravity(Gravity.CENTER);
@@ -428,13 +474,23 @@ public class FeedActivity extends Activity {
         if (sub != null) tvSub.setText(sub);
     }
 
+    /** v4.2: corrección explícita con el botón ✎: eliges el resultado real de la última operación. */
     private void correctLast() {
-        if (lastIdx < 0) return;
-        String next = lastRes.equals("win") ? "loss" : lastRes.equals("loss") ? "draw" : "win";
-        Journal.fix(prefs, lastIdx, next);
-        lastRes = next;
-        showFinal(next, "corregido a mano ✓");
-        refreshCount();
+        final long id = lastId;
+        if (id < 0) { tvSub.setText("Aún no hay una operación terminada para corregir"); return; }
+        final String[] codes = {"win", "loss", "draw"};
+        final String[] names = {"✔ Acierto", "✘ Fallo", "= Empate"};
+        String now = lastRes.equals("win") ? "acierto" : lastRes.equals("loss") ? "fallo" : lastRes.equals("draw") ? "empate" : "sin datos";
+        new AlertDialog.Builder(this)
+                .setTitle("Corregir la última operación (la app marcó: " + now + ")")
+                .setItems(names, (d, w) -> {
+                    if (!Journal.fix(prefs, id, codes[w])) { tvSub.setText("No se encontró la operación en el historial"); return; }
+                    if (id == lastId) lastRes = codes[w];
+                    showFinal(codes[w], "corregido a mano ✓");
+                    refreshCount();
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
     }
 
     private void refreshCount() {
@@ -445,7 +501,7 @@ public class FeedActivity extends Activity {
             if (sb.length() > 0) sb.append("   ");
             sb.append(String.format(Locale.US, "%s ✔%d ✘%d =%d %.1f%% %s", md, st.win, st.loss, st.draw, st.rate() * 100, st.verdict(payout())));
         }
-        sb.append(String.format(Locale.US, "\nequilibrio %.1f%% · toca el resultado si hay que corregirlo", Stats.breakEven(payout()) * 100));
+        sb.append(String.format(Locale.US, "\nequilibrio %.1f%% · ✎ corrige la última operación", Stats.breakEven(payout()) * 100));
         tvCount.setText(sb);
     }
 

@@ -2,6 +2,14 @@
 
 Bot de señales M1 para Pocket Option que funciona **solo con el modo FEED EXACTO** (Pocket Option web dentro de la app).
 
+## Cambios v4.2 (historial y aprendizaje; el motor de señales no se tocó)
+- **No se pierden operaciones:** si cambias de par con una operación abierta, o cierras la app antes de que venza, queda guardada como "sin datos" (no cuenta en el acierto ni en el aprendizaje, pero queda el registro).
+- **Corrección segura:** tocar la señal ya no cambia nada. Para corregir el resultado de la última operación pulsa **✎** y elige Acierto, Fallo o Empate. Cada operación tiene un id, así la corrección cae siempre en la fila correcta, aunque el historial pase de 3.000.
+- **Historial más completo para estudiar patrones:** ahora guarda el par, la hora y el precio de entrada, el precio de salida, el umbral que estaba activo y la firma del Modelo PC (patrón, ADX, RSI, posición en el rango y cuerpo).
+- **Estadística por par** en la pantalla principal.
+- **Exportar como archivo:** el CSV se guarda donde elijas (Descargas, Drive...). Antes se mandaba como texto y con mucho historial la app se cerraba.
+- **Importar historial (CSV):** vuelve a cargar un CSV exportado (también los de la v4.1), sin duplicar filas. Sirve para no perder el aprendizaje si reinstalas la app.
+
 ## Cambios v4.1
 - **Una sola conexión:** se quitaron el escáner de pantalla, el permiso de superposición y los botones Iniciar/Detener. Ya no hay dos conexiones a la vez.
 - **Arreglado "no envía señales":** antes la fuerza era el promedio de 11 módulos y casi nunca llegaba a 70 (en una prueba con 2.960 velas solo salieron 18 señales). Ahora el **Modelo PC** decide (su confianza usa la misma escala que tu umbral de 70) y los demás módulos confirman (+ hasta 10) o restan (−8 a −23 si no confirman o van en contra).
